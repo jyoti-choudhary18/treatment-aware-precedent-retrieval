@@ -1,0 +1,582 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------------------
+% \tbd{...} marks every number that has to come from a run that has not been
+% done yet (full 627-query test set, System 3, labelling). Search for "\tbd"
+% before submitting: none may remain. Set \tbdfalse to hide the red colour.
+\newif\iftbd \tbdtrue
+\newcommand{\tbd}[1]{\iftbd\textcolor{red}{\textbf{#1}}\else#1\fi}
+% ---------------------------------------------------------------------------
+
+\begin{document}
+
+\title{Treatment-Aware and Temporally Informed\\Precedent Retrieval for Indian Case Law}
+
+\author{
+\IEEEauthorblockN{Jyoti Choudhary}
+\IEEEauthorblockA{\textit{Dept. of AI and Data Sciences}\\
+\textit{IGDTUW}, Delhi, India\\
+Roll No. 07901172023}
+\and
+\IEEEauthorblockN{Nikita}
+\IEEEauthorblockA{\textit{Dept. of AI and Data Sciences}\\
+\textit{IGDTUW}, Delhi, India\\
+Roll No. 11701172023}
+\and
+\IEEEauthorblockN{Pari Gupta}
+\IEEEauthorblockA{\textit{Dept. of AI and Data Sciences}\\
+\textit{IGDTUW}, Delhi, India\\
+Roll No. 12401172023}
+\and
+\IEEEauthorblockN{Pragati}
+\IEEEauthorblockA{\textit{Dept. of AI and Data Sciences}\\
+\textit{IGDTUW}, Delhi, India\\
+Roll No. 13801172023}
+}
+
+\maketitle
+\begin{center}\vspace{-6pt}\small Group 43, CSE-AI \quad$|$\quad Supervisor: Dr.\ Himanshu Mittal\end{center}
+
+\begin{abstract}
+Indian courts follow precedent, so lawyers routinely search earlier judgments for support on
+a point of law. Retrieval systems rank judgments by textual similarity and ignore whether a
+precedent is still good law: a later court may follow, distinguish or overrule it, often for
+a single proposition. We ask whether precedent-treatment information and legal history
+improve retrieval beyond text-based and citation-aware methods. On all 626 test queries of
+the IL-PCSR benchmark, with every system chosen on the development split and paired
+significance tests, BM25 over word 5-grams (nDCG@10 0.506) reproduces the benchmark's
+strongest lexical baseline and outperforms dense and hybrid retrieval. Citation signals from
+earlier cases add a further 0.058 (Doc+Anchor BM25, 0.564). Two temporal controls matter: a
+date filter helps every system, and when citation signals may only use cases decided before
+the query, as a deployed system must, the gain falls to 0.022. We then build a
+treatment-aware system that demotes precedents overruled before the query date, identified
+from 3,443 passages of later judgments retrieved from Indian Kanoon, and a measure of legal
+status, the overruled-result rate (ORR@10). It removes every overruled precedent from the top
+ten (ORR@10 0.011 to 0.000, $p<0.001$) at a small but significant relevance cost (nDCG@10
+$-0.004$, $p=0.04$), because courts sometimes cite precedents that were already overruled.
+\end{abstract}
+
+\begin{IEEEkeywords}
+legal information retrieval, precedent retrieval, citation analysis, precedent treatment,
+temporal retrieval, Indian case law, IL-PCSR
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+
+Indian courts follow precedent: a judgment of a higher court on a point of law guides how
+later courts decide similar questions. When preparing a case, a lawyer searches earlier
+judgments for authorities on a particular legal point. Judgments are long and the pool of
+candidate precedents runs into thousands, so retrieval quality directly affects legal work.
+
+Retrieval research on Indian judgments, from the FIRE IRLeD and AILA shared
+tasks~\cite{mandal2017irled,bhattacharya2019aila} to the recent IL-PCSR
+benchmark~\cite{paul2025ilpcsr}, ranks candidates by their relevance to the query case. None
+of these systems asks whether the law in a retrieved judgment is still reliable. A later court
+may follow, distinguish or overrule an earlier judgment, and an overruling usually concerns a
+specific proposition rather than the whole judgment. A top-ranked result may therefore no
+longer be good law. Lawyers in common-law countries rely on commercial citators for this
+check, yet even established citators missed or mislabelled roughly a third of the negative
+citing relationships in an independent audit~\cite{hellyer2018citators}, and their signals
+are kept outside the ranking.
+
+\subsection{Research Question and Contributions}
+We study one question: \emph{does adding precedent-treatment information and legal history
+improve retrieval beyond text-based and citation-aware methods?} Our contributions are:
+\begin{enumerate}
+\item A reproducible comparison of text-only and citation-aware retrieval on
+IL-PCSR~\cite{paul2025ilpcsr} under one protocol: citation links from the training split
+only, every hyperparameter and the final system chosen on the development split, and paired
+significance tests with confidence intervals.
+\item Strong, reproduced text baselines: BM25 over word 5-grams matches the strongest lexical
+baseline reported for IL-PCSR and beats dense and hybrid retrieval, because judgments quote
+earlier judgments verbatim. Citation signals still add a significant gain on top of it.
+\item Two temporal controls for citation-aware retrieval (a date filter and time-respecting
+citation signals). They show that only about 40\% of the citation gain survives when only
+information available at query time is used, which changes the baseline that
+treatment-aware retrieval must beat.
+\item A treatment-aware ranking model, a labelling pipeline for precedent treatment built on
+later judgments from Indian Kanoon, and a legal-status measure, the overruled-result rate
+(ORR@$k$), with which we show that overruled precedents can be removed from the top ranks at
+a small relevance cost.
+\end{enumerate}
+
+\subsection{Hypotheses}
+\textbf{H1}: a hybrid of lexical and dense retrieval beats either alone.
+\textbf{H2}: citation information beats text alone.
+\textbf{H3}: treatment and legal-history signals reduce the share of overruled precedents in
+the top ranks without a significant loss of relevance.
+Section~\ref{sec:results} tests all three.
+
+% ===========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Indian precedent retrieval and benchmarks.} The FIRE 2017 IRLeD
+track~\cite{mandal2017irled} and the FIRE 2019 AILA track~\cite{bhattacharya2019aila}
+established precedent retrieval over Indian Supreme Court judgments; AILA asked systems to
+retrieve relevant prior cases from about 3,000 judgments for 50 situation descriptions.
+IL-PCSR~\cite{paul2025ilpcsr} scales this to thousands of query judgments with prior-case and
+statute candidates and reports lexical, semantic, graph and LLM baselines; it is our
+benchmark. IL-TUR~\cite{joshi2024iltur} gathers eight Indian legal understanding and
+reasoning tasks, including prior-case retrieval, but has no treatment or legal-status task.
+
+\textbf{Citations and graphs for retrieval.} Patil et al.~\cite{patil2024anchor} represent a
+cited judgment by the text around its citations and improve on judgment-text baselines on
+IRLeD and AILA data; this is the closest work to our citation-aware baselines.
+Hier-SPCNet~\cite{bhattacharya2020hierspcnet} augments the precedent citation network with
+the statute hierarchy and shows that network similarity complements text similarity for
+Indian Supreme Court cases. LeCNet~\cite{harde2025lecnet} releases a citation network of
+26,308 Indian judgments and 67,108 links for link prediction, where graph models beat purely
+textual ones. Knowledge-graph systems support legal search and statute
+identification~\cite{nikita2025nlu,shukla2025nyaygraph}. In all of these, a citation edge
+is untyped: following and overruling look the same.
+
+\textbf{Neural legal case retrieval.} BERT-PLI~\cite{shao2020bertpli} models
+paragraph-level interactions with BERT to handle long case documents. Dense
+retrievers~\cite{karpukhin2020dpr,reimers2019sbert,xiao2024cpack} and legal-domain encoders
+such as InLegalBERT~\cite{paul2022inlegalbert} provide the semantic side of our hybrid.
+These models target topical relevance only.
+
+\textbf{Citation treatment and legal status.} Early work classified how a case cites earlier
+cases~\cite{galgani2010lexa}. Sadeghian et al.~\cite{sadeghian2018edge} build citation graphs
+from documents and label each edge by its purpose. Zheng et al.~\cite{zheng2021casehold}
+release an attorney-annotated set of 2,400 sentences labelled for whether they overrule a
+precedent. Demir and Canbaz~\cite{demir2025validate} benchmark LLMs on multi-label
+negative-treatment classification of 239 expert-annotated citations, with the best models
+at 79.1\% accuracy on a coarse schema and 67.7\% on a fine-grained one. These works treat
+classification as the end task; none feeds the labels into a ranking and measures the
+effect. Hellyer's audit of commercial citators~\cite{hellyer2018citators} shows that the
+legal-status check is valuable to practitioners and hard to get right.
+
+\textbf{Time in retrieval and LLM-assisted labelling.} Temporal IR exploits time in documents
+and queries to improve retrieval~\cite{campos2014temporal}; in law, time decides validity,
+since only treatment that happened before the query can matter. LLM zero-shot labels have
+matched or beaten crowd workers on several annotation tasks~\cite{gilardi2023chatgpt}, which
+motivates LLM-assisted labelling of treatment passages, released together with the passages so that every label can be checked.
+
+Table~\ref{tab:position} positions our work. To our knowledge, no prior work uses precedent
+treatment and its timing inside the retrieval ranking and measures the effect on the
+legal status of the top results.
+
+\begin{table}[t]
+\centering
+\caption{Positioning against the closest work}
+\label{tab:position}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+Work & Indian & Citation & Treatment & Used in \\
+     & data   & signal   & signal    & ranking \\
+\midrule
+AILA / IRLeD \cite{bhattacharya2019aila,mandal2017irled} & \checkmark & -- & -- & \checkmark \\
+Patil et al. \cite{patil2024anchor}             & \checkmark & \checkmark & -- & \checkmark \\
+Hier-SPCNet \cite{bhattacharya2020hierspcnet}   & \checkmark & \checkmark & -- & similarity \\
+LeCNet \cite{harde2025lecnet}                   & \checkmark & \checkmark & -- & -- \\
+IL-PCSR \cite{paul2025ilpcsr}                   & \checkmark & \checkmark & -- & \checkmark \\
+BERT-PLI \cite{shao2020bertpli}                 & -- & -- & -- & \checkmark \\
+Sadeghian et al. \cite{sadeghian2018edge}       & -- & \checkmark & \checkmark & -- \\
+Overruling task \cite{zheng2021casehold}        & -- & -- & \checkmark & -- \\
+Demir and Canbaz \cite{demir2025validate}       & n/r & \checkmark & \checkmark & -- \\
+\midrule
+\textbf{This work}                              & \checkmark & \checkmark & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}\\[2pt]
+\raggedright\scriptsize n/r: not reported in the abstract; --: not part of the method.
+\end{table}
+
+% ===========================================================================
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Overall Design}
+Every system answers the same queries over the same candidate pool, and each new signal is
+added on its own (an ablation design). System~1 is text-only. System~2 adds citation links
+and the text of citing cases. System~3 adds treatment labels and their dates
+(Fig.~\ref{fig:design}).
+
+\begin{figure}[t]
+\centering
+\setlength{\fboxsep}{3pt}
+\footnotesize
+\fbox{\parbox{0.92\columnwidth}{\centering
+Query judgment $\rightarrow$ candidate pool (3,183 precedents)\\[2pt]
+$\downarrow$\\
+\textbf{System 1}: BM25, dense, hybrid (RRF)\\
+$\downarrow$ + citation links and citing-case text (train only)\\
+\textbf{System 2}: prior, CiteKNN, Doc+Anchor, fusions\\
+$\downarrow$ + date filter and time-respecting signals\\
+\textbf{System 2 [TR]}\\
+$\downarrow$ + treatment events dated before the query\\
+\textbf{System 3}: treatment-aware re-scoring\\
+$\downarrow$\\
+Ranked list $\rightarrow$ nDCG@10, MRR, MAP, Recall@$k$, ORR@10}}
+\caption{Overall design. Each arrow adds one kind of signal.}
+\label{fig:design}
+\end{figure}
+
+\subsection{Dataset and Protocol}
+We use IL-PCSR~\cite{paul2025ilpcsr}, compiled from Indian Kanoon, with 5,017 training, 627
+development and 627 test queries, a pool of 3,183 precedents and 936 statutes. Judgments
+carry their decision date. The ground truth of a query is the set of precedents it cites. Citation links are
+taken from the training split only; training cases that also appear in development or test
+are removed. All hyperparameters are tuned and the reported system is chosen on the
+development split by nDCG@10; the test split is used once. Citations inside the judgments are
+masked, relevance is a proxy for legal relevance, and the dataset has no treatment labels.
+The dataset is gated (CC-BY-NC-SA 4.0); we do not redistribute it or anything derived from it.
+
+\subsection{System 1: Text-Only Retrieval}
+BM25~\cite{robertson2009bm25} uses $k_1=1.2$, $b=0.75$ and binary query term weights, since
+queries are whole judgments. Besides single words (stop words removed), we index word
+$n$-grams with $n\in\{2,3,5\}$ (stop words kept, hashed into $2^{24}$ buckets): Indian
+judgments quote earlier judgments verbatim, and IL-PCSR's own strongest lexical baseline is
+BM25 over 5-grams~\cite{paul2025ilpcsr}. Dense retrieval splits each document into 150-word chunks (at
+most 10), encodes them, averages and normalises the chunk vectors and ranks by cosine
+similarity. We use MiniLM~\cite{reimers2019sbert}, BGE-small~\cite{xiao2024cpack} and
+InLegalBERT~\cite{paul2022inlegalbert} with mean pooling. The hybrid merges BM25 and dense
+rankings with Reciprocal Rank Fusion~\cite{cormack2009rrf}, with tied scores sharing their average rank:
+\begin{equation}
+\mathrm{RRF}(d)=\sum_i \frac{1}{60+r_i(d)},
+\end{equation}
+where $r_i(d)$ is the rank of document $d$ in ranking $i$. We also test a facts-only query,
+which keeps only sentences labelled Facts in the dataset's rhetorical roles.
+
+\subsection{System 2: Citation-Aware Retrieval}
+Let $c(t,d)=1$ if training case $t$ cites precedent $d$. The \emph{popularity prior} adds
+$\lambda \log(1+\sum_t c(t,d))$, normalised, to the min-max-normalised BM25 score.
+\emph{CiteKNN} finds the $K$ training cases most similar to the query by BM25 and lets them
+vote:
+\begin{equation}
+s_{\mathrm{KNN}}(q,d)=\sum_{t\in N_K(q)} w(q,t)\, c(t,d),
+\end{equation}
+with $w$ the BM25 similarity scaled to $[0,1]$. \emph{Doc+Anchor BM25} indexes each precedent
+together with the first 800 words of up to five training cases that cite it. Because the
+citations are masked, these are document-level signals rather than exact anchor
+text~\cite{patil2024anchor}. On development data we choose the lexical $n$ for the BM25
+component, the representation (words or 5-grams) used to find CiteKNN neighbours and to index
+anchors, $\lambda\in\{0,\ldots,1\}$ and $K\in\{1,2,3,5,10,30,50\}$. RRF fusions with BM25 and with the hybrid are also evaluated.
+
+\subsection{Temporal Controls}
+\textbf{Date filter (+date).} A judgment cannot cite a later one, so candidates dated after
+the query are moved to the bottom of the ranking.
+
+\textbf{Time-respecting signals [TR].} In the setting above, CiteKNN and Doc+Anchor may use
+training cases decided \emph{after} the test query, information that a deployed system would
+not have. In the [TR] variant only training cases with $\mathrm{date}(t)<\mathrm{date}(q)$ may
+vote in CiteKNN, and the prior and anchor indexes are rebuilt from training cases decided
+before the start of the query's five-year bucket. [TR] systems also apply the date filter.
+Comparing static and [TR] systems shows how much of the citation gain depends on future
+information.
+
+\subsection{System 3: Treatment-Aware Retrieval}
+\label{sec:s3}
+\textbf{Treatment events.} Precedents are ordered by how often they appear in the System~2
+[TR] top-10 lists of development and test queries (2,819 distinct precedents). With the
+free research credit of the Indian Kanoon API we processed the 629 most frequent ones. For
+each, we verify its Indian Kanoon document id, search for later judgments that mention it
+together with negative-treatment wording (``overruled'', ``per incuriam'', ``not good law'',
+``no longer good law''), and keep the passage of each such judgment that mentions the
+precedent, with the judgment's date. This yielded 3,443 passages for 408 precedents.
+
+\textbf{Labelling.} Most of these passages use the wording about a different case or about
+an objection being ``overruled''. We therefore keep the 1,041 passages in which the wording
+occurs within a few lines of the precedent's name, and for each precedent read up to two
+passages that state an overruling explicitly (or, if none does, the earliest passage): 349
+passages for 222 precedents. Each passage was labelled under written guidelines
+as \emph{overruled} (with scope whole or partial), \emph{doubted},
+\emph{distinguished} or \emph{not this case}. An overruling requires a bench of equal or larger
+strength, and the passage must be about the named precedent. The event date is the date of
+the overruling judgment when the passage names it (taken as the end of its year), otherwise
+the date of the reporting judgment, which is a conservative upper bound. All passages and
+labels are released with a verification sheet.
+
+\textbf{Scoring.} For query $q$ and candidate $d$ let $O(q,d)=1$ if $d$ was overruled by a
+judgment dated before $q$, and let $F(q,d)$ and $D(q,d)$ count judgments dated before $q$
+that followed or distinguished $d$. With $\tilde S_2$ the min-max-normalised System~2 score,
+\begin{equation}
+S_3(q,d)=\tilde S_2(q,d)-\alpha\,O(q,d)+\beta\,\tilde F(q,d)-\gamma\,\tilde D(q,d),
+\end{equation}
+where $\tilde F=\log(1+F)/\max\log(1+F)$ and likewise for $\tilde D$. Only treatment before
+the query date counts, so no future information is used. Because the pilot collected
+negative-treatment passages only, the \emph{followed} signal has no data and $\beta$ is
+reported for completeness. $\beta$ and $\gamma$ are tuned on
+development data by nDCG@10. $\alpha$ is the value with the lowest development ORR@10 whose
+nDCG@10 is at most 0.005 below System~2. Each signal is first added on its own, then all
+together. An \emph{oracle filter} that removes every overruled candidate is reported as a
+reference point.
+
+\subsection{Evaluation}
+We report Recall@$k$, MRR, MAP and nDCG@10~\cite{jarvelin2002ndcg} (main metric). For legal
+status we define the overruled-result rate
+\begin{equation}
+\mathrm{ORR@}k(q)=\frac{1}{k}\sum_{i=1}^{k} O(q,d_i),
+\end{equation}
+the share of the top $k$ results that had been overruled before the query date (lower is
+better), averaged over all queries and over the \emph{affected} queries, whose System~2 top
+10 contains at least one such result. For every comparison we report 95\% paired bootstrap
+confidence intervals~\cite{efron1979bootstrap} and two-sided paired randomization tests with
+10,000 sign flips~\cite{smucker2007significance}, with Holm correction~\cite{holm1979}.
+
+% ===========================================================================
+\section{Results}
+\label{sec:results}
+
+All results are on the 626 test queries of IL-PCSR that have at least one cited precedent in
+the pool (one of the 627 has none). Our earlier progress report used single-word BM25 on the
+first 300 test queries; the numbers below supersede it. $p$-values come from two-sided paired
+randomization tests (10,000 sign flips), with Holm correction within a family of comparisons;
+95\% confidence intervals come from paired bootstrap resampling.
+
+\subsection{Text-Only Retrieval (H1)}
+
+\begin{table}[t]
+\centering
+\caption{System 1 on 626 test queries}
+\label{tab:s1}
+\setlength{\tabcolsep}{3.2pt}
+\footnotesize
+\begin{tabular}{lccccc}
+\toprule
+System & nDCG@10 & MRR & MAP & R@10 & R@50 \\
+\midrule
+BM25, words               & 0.197 & 0.264 & 0.163 & 0.242 & 0.406 \\
+BM25, 2-grams             & 0.379 & 0.461 & 0.317 & 0.455 & 0.628 \\
+BM25, 3-grams             & 0.463 & 0.540 & 0.396 & 0.547 & 0.715 \\
+BM25, 5-grams             & \textbf{0.506} & \textbf{0.582} & \textbf{0.436} & \textbf{0.588} & 0.722 \\
+Dense (MiniLM)            & 0.167 & 0.204 & 0.139 & 0.234 & 0.452 \\
+Dense (BGE-small)         & 0.172 & 0.209 & 0.141 & 0.241 & 0.440 \\
+Dense (InLegalBERT)       & 0.112 & 0.147 & 0.089 & 0.164 & 0.319 \\
+Hybrid (words + MiniLM)   & 0.235 & 0.285 & 0.190 & 0.321 & 0.556 \\
+Hybrid (5-grams + MiniLM) & 0.320 & 0.387 & 0.270 & 0.421 & 0.736 \\
+Hybrid (5-grams + BGE)    & 0.328 & 0.389 & 0.273 & 0.439 & \textbf{0.737} \\
+BM25, 5-grams, facts only & 0.160 & 0.196 & 0.133 & 0.207 & 0.325 \\
+\midrule
+BM25, 5-grams + date filter & 0.515 & 0.590 & 0.446 & 0.594 & 0.721 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:s1} shows that phrase matching dominates. BM25 over 5-grams reaches nDCG@10
+0.506, MAP 0.436 and MRR 0.582, matching the strongest lexical baseline reported for IL-PCSR
+(MAP 43.98\%, MRR 58.55\%)~\cite{paul2025ilpcsr} and exceeding single-word BM25 by 0.308
+($p<0.001$). H1 holds only for the weak lexical model: the hybrid of words and MiniLM beats
+single-word BM25 (+0.037, CI [0.020, 0.055], $p<0.001$), but fused with 5-gram BM25 the dense
+model \emph{lowers} nDCG@10 by 0.186 ($p<0.001$), although it raises Recall@50. General-purpose
+encoders truncate long judgments and miss the verbatim quotations that identify a cited
+precedent; mean-pooled InLegalBERT is weaker still. Using only the Facts sentences of the
+query costs 0.345 ($p<0.001$): the reasoning, where precedents are quoted, carries the signal.
+H1 is therefore not supported once the lexical baseline is strong.
+
+\subsection{Citation-Aware Retrieval (H2) and Temporal Controls}
+
+\begin{table}[t]
+\centering
+\caption{nDCG@10 on 626 test queries under three temporal settings ($\dagger$: selected on dev). All lexical components use 5-grams}
+\label{tab:s2}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+System & All train & + date & Time-respecting \\
+       & citations & filter & [TR] \\
+\midrule
+BM25                         & 0.506 & 0.515 & -- \\
+Hybrid (BM25 + MiniLM)       & 0.320 & 0.352 & -- \\
+\midrule
+BM25 + popularity            & 0.505 & 0.514 & 0.512 \\
+CiteKNN ($K=1$)              & 0.516 & 0.528 & 0.480 \\
+Doc+Anchor BM25              & 0.564$^\dagger$ & \textbf{0.573} & 0.529 \\
+RRF (BM25, CiteKNN)          & 0.534 & 0.544 & \textbf{0.542} \\
+RRF (BM25, KNN, Anchor)      & 0.547 & 0.558 & 0.537$^\dagger$ \\
+RRF (Hybrid, CiteKNN)        & 0.448 & 0.475 & 0.472 \\
+RRF (Hybrid, KNN, Anchor)    & 0.514 & 0.534 & 0.507 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_ndcg.pdf}
+\caption{nDCG@10 of the main systems with all training citations, with the date filter, and
+with time-respecting citation signals. The dashed line is BM25 with the date filter.}
+\label{fig:ndcg}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Key paired comparisons (nDCG@10, 626 test queries)}
+\label{tab:sig}
+\setlength{\tabcolsep}{2pt}
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+Comparison & Difference [95\% CI] & $p$ \\
+\midrule
+BM25 5-gram vs.\ BM25 words              & +0.308 [0.280, 0.338] & $<$0.001 \\
+Hybrid 5-gram vs.\ BM25 5-gram           & $-$0.186 [$-$0.211, $-$0.160] & $<$0.001 \\
+BM25 + date vs.\ BM25                    & +0.010 [$-$0.001, 0.019] & 0.048 \\
+Popularity prior vs.\ BM25               & $-$0.001 [$-$0.004, 0.002] & 0.59 \\
+Doc+Anchor$^\dagger$ vs.\ BM25           & +0.058 [0.042, 0.075] & $<$0.001 \\
+Doc+Anchor + date vs.\ BM25 + date       & +0.057 [0.041, 0.074] & $<$0.001 \\
+Best [TR]$^\dagger$ vs.\ BM25 + date     & +0.022 [0.015, 0.029] & $<$0.001 \\
+CiteKNN [TR] vs.\ BM25 + date            & $-$0.035 [$-$0.060, $-$0.010] & 0.004 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Citation signals (H2).} On development data, 5-grams are chosen for the BM25 component,
+for finding CiteKNN neighbours and for the anchor index; $\lambda=0.05$ and $K=1$ (the lower
+edge of the grid). The system selected on dev is Doc+Anchor BM25: each precedent is indexed
+together with training judgments that cite it, so quotations of the precedent in those
+judgments can match the query. It reaches nDCG@10 0.564 (CI [0.535, 0.592]) and MRR 0.623,
+0.058 above 5-gram BM25 ($p<0.001$, Table~\ref{tab:sig}). The popularity prior adds nothing
+($-0.001$, $p=0.59$), so the gain is not a popularity effect. H2 is supported. 87.3\% of
+test-relevant precedents were cited at least once in training, which bounds what
+citation-only signals can reach.
+
+\textbf{Date filter.} A judgment cannot cite a later one, yet 2.9\% of relevant pairs have a
+precedent dated after the query, which points to date noise (12\% of pool precedents have no
+date). Moving later-dated candidates to the bottom still helps every system, by 0.01--0.03
+nDCG@10.
+
+\textbf{Time-respecting signals.} When the prior, CiteKNN and the anchor index may only use
+training cases decided before the query, the citation gain shrinks (Fig.~\ref{fig:ndcg}).
+Against date-filtered BM25 (0.515), Doc+Anchor with the date filter gains +0.057, but the
+best time-respecting system, RRF of BM25, CiteKNN and Doc+Anchor (selected on dev), gains
++0.022 (CI [0.015, 0.029], $p<0.001$): about 40\% of the gain survives. CiteKNN alone falls
+below BM25 ($-0.035$, $p=0.004$). Evaluating citation signals with cases decided after the
+query therefore overstates their value. RRF (BM25, KNN, Anchor) [TR], with nDCG@10 0.537 and
+MRR 0.613, is the System~2 baseline for System~3.
+
+\subsection{Treatment Labels}
+
+\begin{table}[t]
+\centering
+\caption{Treatment data collected from Indian Kanoon (pilot)}
+\label{tab:labels}
+\footnotesize
+\begin{tabular}{lc}
+\toprule
+Precedents processed (most often retrieved) & 629 \\
+\quad matched to an Indian Kanoon document & 463 \\
+Passages of later judgments with negative-treatment wording & 3,443 \\
+\quad wording within a few lines of the precedent's name & 1,041 \\
+Passages read and labelled (222 precedents) & 349 \\
+Precedents overruled before 2021 (partly: 6) & 21 \\
+Precedents doubted / distinguished & 1 / 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:labels} summarises the data. Most negative-treatment wording near a precedent's
+name concerns another judgment (``the decision in X, relying on Y, was overruled'') or a
+procedural objection, which is why passage-level reading is needed rather than keyword
+matching. Twenty-one precedents were overruled, six only in part, among them
+\emph{A.K.\ Gopalan} (by \emph{R.C.\ Cooper}, 1970), \emph{Krishna Janardhan Bhat} (by
+\emph{Rangappa}, 2010), \emph{K.\ Bhaskaran} (by \emph{Dashrath Rupsingh Rathod}, 2014),
+\emph{Dilip N.\ Shroff} (by \emph{Dharmendra Textile Processors}, 2008) and
+\emph{Raj Kumar Karwal} (by \emph{Tofan Singh}, 2020).
+
+\subsection{Treatment-Aware Retrieval (H3)}
+\label{sec:h3}
+In the System~2 [TR] top-10 lists, 1.1\% of results had been overruled before the query date,
+and 62 of 626 test queries (9.9\%) contain at least one such result; among the affected
+queries, 11.1\% of the top ten is overruled law. At the same time 0.9\% of the \emph{relevant}
+precedents were already overruled when the query was decided: courts also cite overruled
+cases, for example to note the overruling. Table~\ref{tab:h3} gives the ablation.
+
+\begin{table}[t]
+\centering
+\caption{System 3 ablation on the test set (626 queries). ORR: lower is better; aff.: the 62 affected queries}
+\label{tab:h3}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+System & nDCG@10 & MRR & ORR@10 & ORR@10 aff. \\
+\midrule
+System 2 [TR]               & 0.537 & 0.613 & 0.011 & 0.111 \\
++ overruled ($\alpha=0.2$)  & 0.533 & 0.610 & \textbf{0.000} & \textbf{0.000} \\
++ distinguished ($\gamma$) & 0.537 & 0.613 & 0.011 & 0.111 \\
+System 3 (all signals)      & 0.533 & 0.610 & \textbf{0.000} & \textbf{0.000} \\
+\midrule
+Oracle filter (reference)   & 0.533 & 0.610 & 0.000 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On development data the smallest penalty that removes overruled precedents within the
+nDCG tolerance is $\alpha=0.2$. On the test set, System~3 lowers ORR@10 from 0.011 to 0.000
+(difference $-0.011$, CI [$-0.014$, $-0.008$], $p<0.001$): no overruled precedent remains in
+any top-ten list, and on the affected queries the share falls from 11.1\% to zero. The cost
+in relevance is small but significant: nDCG@10 falls by 0.004 (CI [$-0.008$, $-0.001$],
+$p=0.044$), MRR by 0.003. It is concentrated on the affected queries (nDCG@10 0.620 to 0.579),
+where some queries cite the overruled precedent; ten queries lose and ten gain. The
+\emph{distinguished} signal has almost no data and no effect, and the \emph{followed} signal
+was not collected. H3 is supported for legal status: treatment information removes overruled
+law from the top ranks, at a relevance cost of under 1\% that comes from the gap between
+``cited'' and ``good law''.
+
+\section{Discussion and Error Analysis}
+
+\textbf{Where citation signals help and fail.} For the 448 test queries whose relevant precedents
+were all cited in training, Doc+Anchor BM25 reaches 0.590 against 0.505 for 5-gram BM25; for
+the 68 queries where none was cited, it falls to 0.447 and CiteKNN to 0.258, while BM25 keeps
+0.473. Citation signals help most when the query cites several precedents (2--7 relevant:
+0.60--0.62 vs.\ 0.49--0.53) and least for a single cited precedent. In \emph{Union of India
+v.\ Railway Claims Tribunal} (2018), for example, the citation system ranks all four cited
+precedents in the top four, while text retrieval finds none; in \emph{M/s Vividh Marbles
+v.\ Commercial Tax Officer} (2007), whose cited precedent was never cited in training, text
+retrieval ranks it first and the citation system misses it.
+
+\textbf{Relevance versus legal status.} ``Cited by the query'' is a proxy for relevance, and
+an overruled precedent can be correctly cited. A treatment-aware system should therefore be
+judged on both axes: ORR must fall while nDCG stays within its confidence interval. A hard
+filter (the oracle) shows the cost of ignoring this.
+
+\textbf{Limitations.} Citations in IL-PCSR are masked, so exact anchor text is unavailable.
+Treatment labels come from an external search and have not yet been checked by legal experts;
+they cover the 629 most frequently retrieved precedents, and an overruling that the negative
+search did not surface is missed, as it can be for commercial
+citators~\cite{hellyer2018citators}. Precedents outside the processed set are treated as not
+overruled, so the reported ORR of System~2 is a lower bound. Treatment is assigned to a precedent as a whole, while
+overrulings often concern one proposition. Time-respecting signals use five-year buckets,
+a conservative approximation. Dates are missing for 12\% of the pool and appear inconsistent
+for 2.9\% of relevant pairs. All results come from a single deterministic run.
+
+% ===========================================================================
+\section{Conclusion and Future Work}
+On all 626 IL-PCSR test queries, BM25 over word 5-grams is the strongest text baseline
+(nDCG@10 0.506) and dense or hybrid retrieval does not improve on it. Citation signals from
+earlier judgments add a significant gain (Doc+Anchor BM25, 0.564), beyond a popularity effect,
+but temporal controls are needed for an honest comparison: when only cases decided before the
+query may be used, the gain over date-filtered BM25 is 0.022. Treatment information then does
+what retrieval alone cannot: demoting precedents overruled before the query removes all of
+them from the top ten (ORR@10 0.011 to 0.000) at a relevance cost of 0.004 nDCG@10. Next
+steps are proposition-level treatment (which part of a judgment was overruled), extending the
+treatment data to all 2,819 retrieved precedents and to positive treatment, and expert
+verification of the labels.
+
+\section*{Code Availability}
+Code for all experiments, statistics and the System~3 pipeline:
+\url{https://github.com/PARIGUPTA0011/Legal_Precedent_Analysis}. The dataset is not
+redistributed.
+
+\section*{Acknowledgment}
+The authors thank Dr.\ Himanshu Mittal for guidance, and the IL-PCSR authors for dataset
+access.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
